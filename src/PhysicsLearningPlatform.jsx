@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import AdminAiImporter from './AdminAiImporter';
 import {
   Atom,
   BookOpen,
@@ -5442,3 +5443,9 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your-public-anon-key`}
     </div>
   );
 }
+<AdminAiImporter
+  onQuestionsExtracted={(newQuestions) => {
+    // Хэрэв таны апп-д асуултуудын state байдаг бол энд нэмж өгнө:
+    console.log('AI ангилсан асуултууд:', newQuestions);
+  }}
+/>
