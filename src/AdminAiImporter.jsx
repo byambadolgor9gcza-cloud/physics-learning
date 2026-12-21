@@ -1,27 +1,51 @@
 import React, { useState } from 'react';
-import { Sparkles, Upload, FileText, CheckCircle2, AlertCircle, Loader2, Download } from 'lucide-react';
+import { Upload, Sparkles, Loader2, CheckCircle2, AlertCircle, Download, Image as ImageIcon } from 'lucide-react';
+import * as pdfjsLib from 'pdfjs-dist';
+
+// PDF.js worker-ийг CDN-ээс ачаалах
+pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
 
 export default function AdminAiImporter({ onQuestionsExtracted }) {
   const [file, setFile] = useState(null);
-  const [curriculum, setCurriculum] = useState('National'); // 'National' | 'IGCSE' | 'AS' | 'A Level'
-  const [gradeOrLevel, setGradeOrLevel] = useState('10-р анги');
+  const [curriculum, setCurriculum] = useState('Cambridge AS & A Level Physics (9702)');
+  const [level, setLevel] = useState('AS Level (Paper 1)');
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const [results, setResults] = useState([]);
 
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
 
-  // Файлыг Base64 болгох туслах функц
-  const fileToBase64 = (file) =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = () => resolve(reader.result.split(',')[1]);
-      reader.onerror = (err) => reject(err);
-    });
+  // Зураг тайрч (Crop) base64 болгох туслах функц
+  const cropImageFromCanvas = (sourceCanvas, box) => {
+    if (!box || box.length !== 4) return null;
+    const [ymin, xmin, ymax, xmax] = box;
+    const sw = sourceCanvas.width;
+    const sh = sourceCanvas.height;
 
-  // Gemini API дуудаж PDF унших & ангилах
-  const handleAnalyzePdf = async () => {
+    const sx = (xmin / 1000) * sw;
+    const sy = (ymin / 1000) * sh;
+    const cw = Math.max(1, ((xmax - xmin) / 1000) * sw);
+    const ch = Math.max(1, ((ymax - ymin) / 1000) * sh);
+
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = cw;
+    cropCanvas.height = ch;
+    const ctx = cropCanvas.getContext('2d');
+    ctx.drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, cw, ch);
+    return cropCanvas.toDataURL('image/png', 0.9);
+  };
+
+  const handleFileChange = (e) => {
+    const selected = e.target.files?.[0];
+    if (selected && selected.type === 'application/pdf') {
+      setFile(selected);
+      setError('');
+      setResults([]);
+    }
+  };
+
+  const processPdfWithVision = async () => {
     if (!file) {
       setError('Эхлээд PDF файлаа сонгоно уу.');
       return;
@@ -34,78 +58,102 @@ export default function AdminAiImporter({ onQuestionsExtracted }) {
     setLoading(true);
     setError('');
     setResults([]);
+    const allExtracted = [];
 
     try {
-      const base64Data = await fileToBase64(file);
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const totalPages = pdf.numPages;
 
-      const prompt = `
-Чи бол физикийн багш, шалгалтын материал ангилагч AI.
-Өгөгдсөн PDF файл доторх физикийн бүх сонгох тест (mcq) болон бодлого (problem)-уудыг уншиж, доорх JSON массив бүтцээр буцаа.
-Ямар ч илүү тайлбар, markdown (\`\`\`json) бичилгүй ЗӨВХӨН цэвэр JSON массив буцаа.
+      for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+        setProgress(`Хуудас ${pageNum} / ${totalPages} уншиж, зураг/график ялгаж байна...`);
 
-Хөтөлбөр: ${curriculum}
-Анги/Түвшин: ${gradeOrLevel}
+        const page = await pdf.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 2.0 }); // Өндөр нягтаршил
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport }).promise;
 
-JSON бүтэц:
+        const base64Image = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+
+        const prompt = `
+Та бол физикийн шалгалтын PDF хуудаснаас асуултуудыг текст болон зураг/графиктай нь бүрэн задалдаг AI туслах.
+Хөтөлбөр: ${curriculum}, Түвшин: ${level}.
+
+Энэ хуудсан дээр байгаа БҮХ асуултуудыг дараах JSON массиваар буцаа (өөр илүү текст бичихгүй):
 [
   {
-    "curriculum_type": "${curriculum}",
-    "grade_or_level": "${gradeOrLevel}",
-    "topic": "Тохирох сэдвийн нэр (жнь: Жигд хувьсах хөдөлгөөн, Kinematics, Electricity)",
-    "question_type": "mcq эсвэл problem",
-    "question_text": "Асуулт эсвэл бодлогын бүтэн өгүүлбэр",
-    "option_a": "Сонголт A (problem бол хоосон)",
-    "option_b": "Сонголт B",
-    "option_c": "Сонголт C",
-    "option_d": "Сонголт D",
-    "correct_answer": "Зөв хариу (жнь: A эсвэл 13.5)",
-    "explanation": "Товч бөгөөд ойлгомжтой бодолтын тайлбар"
+    "number": "1",
+    "topic": "Cambridge 9702 сэдвийн нэр (жишээ нь: Kinematics, Dynamics, Waves, Electricity гэх мэт)",
+    "question": "Асуултын бүтэн өгүүлбэр (томьёог LaTeX эсвэл энгийн текстээр)",
+    "options": ["A сонголт", "B сонголт", "C сонголт", "D сонголт"],
+    "correct_answer": "0",
+    "explanation": "Монгол хэл дээрх товч тайлбар/бодолт",
+    "has_image": true эсвэл false,
+    "image_box": [ymin, xmin, ymax, xmax]
   }
-]`;
+]
 
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inline_data: {
-                      mime_type: 'application/pdf',
-                      data: base64Data,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.2,
-              responseMimeType: 'application/json',
-            },
-          }),
+Анхаарах:
+- Хэрэв асуултад диаграмм, график, хэлхээний зураг байгаа бол "has_image": true болгож, яг тэр зургийн байршлыг 0-1000 масштабаар "image_box": [ymin, xmin, ymax, xmax] гэж заавал өгнө үү.
+- Зураггүй бол "has_image": false, "image_box": null.
+- Хэрэв энэ хуудас нь нүүр хуудас эсвэл Data/Formulae хуудас бөгөөд асуултгүй бол хоосон [] буцаа.
+`;
+
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: prompt },
+                    { inlineData: { mimeType: 'image/jpeg', data: base64Image } },
+                  ],
+                },
+              ],
+              generationConfig: { responseMimeType: 'application/json' },
+            }),
+          }
+        );
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error?.message || `Хуудас ${pageNum} дээр алдаа гарлаа`);
         }
-      );
 
-      if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData?.error?.message || 'Gemini API алдаа заалаа.');
+        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+        let parsed = [];
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          parsed = [];
+        }
+
+        if (Array.isArray(parsed)) {
+          const withCroppedImages = parsed.map((q) => {
+            let croppedUrl = '';
+            if (q.has_image && Array.isArray(q.image_box) && q.image_box.length === 4) {
+              croppedUrl = cropImageFromCanvas(canvas, q.image_box);
+            }
+            return {
+              ...q,
+              page: pageNum,
+              image_url: croppedUrl,
+            };
+          });
+          allExtracted.push(...withCroppedImages);
+          setResults([...allExtracted]);
+        }
       }
 
-      const data = await response.json();
-      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-      const parsed = JSON.parse(rawText);
-
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        setResults(parsed);
-        if (onQuestionsExtracted) {
-          onQuestionsExtracted(parsed);
-        }
-      } else {
-        setError('Энэ файлаас асуулт олдсонгүй. Илүү цэвэрхэн эсвэл цөөн хуудастай PDF оруулж үзнэ үү.');
+      setProgress(`Амжилттай дууслаа! Нийт ${allExtracted.length} асуулт ялгагдлаа.`);
+      if (onQuestionsExtracted && allExtracted.length > 0) {
+        onQuestionsExtracted(allExtracted);
       }
     } catch (err) {
       setError(`Алдаа гарлаа: ${err.message}`);
@@ -114,160 +162,135 @@ JSON бүтэц:
     }
   };
 
-  // Ангилсан асуултуудыг CSV болгон татаж авах
-  const handleDownloadCsv = () => {
-    if (results.length === 0) return;
-    const headers = [
-      'curriculum_type',
-      'grade_or_level',
-      'topic',
-      'question_type',
-      'question_text',
-      'option_a',
-      'option_b',
-      'option_c',
-      'option_d',
-      'correct_answer',
-      'explanation',
-    ];
-    const csvRows = [
-      headers.join(','),
-      ...results.map((q) =>
-        headers.map((h) => `"${String(q[h] ?? '').replace(/"/g, '""')}"`).join(',')
-      ),
-    ];
-    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const downloadJson = () => {
+    const blob = new Blob([JSON.stringify(results, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `physics_ai_questions_${Date.now()}.csv`;
+    a.download = `${file?.name?.replace('.pdf', '') || 'questions'}_with_images.json`;
     a.click();
-    URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-indigo-100 shadow-sm p-6 space-y-5">
-      <div className="flex items-center gap-3">
-        <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600">
-          <Sparkles className="w-6 h-6" />
+    <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <Sparkles className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-base font-extrabold text-[#0F294A]">
+              AI PDF Уншигч — Зураг & График Автомат Ялгагч
+            </h3>
+            <p className="text-xs text-slate-500">
+              PDF файлаас тест, бодлого, зураг, графикийг яг эх файл дээрх шигээр тайрч сэдвээр ангилна.
+            </p>
+          </div>
         </div>
-        <div>
-          <h3 className="text-lg font-bold text-slate-900">
-            AI PDF Уншигч & Автомат Ангилагч (Gemini)
-          </h3>
-          <p className="text-sm text-slate-500">
-            PDF файлаа оруулахад тест, бодлогуудыг автоматаар ялгаж сэдвээр ангилна.
-          </p>
-        </div>
+        {results.length > 0 && (
+          <button
+            type="button"
+            onClick={downloadJson}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold hover:bg-emerald-100"
+          >
+            <Download className="w-4 h-4" />
+            Зурагтай JSON татах ({results.length})
+          </button>
+        )}
       </div>
 
-      {/* Тохиргоо */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">Хөтөлбөр</label>
+          <label className="block text-xs font-bold text-slate-600 mb-1">Хөтөлбөр</label>
           <select
             value={curriculum}
-            onChange={(e) => {
-              setCurriculum(e.target.value);
-              if (e.target.value === 'National') setGradeOrLevel('10-р анги');
-              else setGradeOrLevel(e.target.value);
-            }}
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+            onChange={(e) => setCurriculum(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
           >
-            <option value="National">Үндэсний хөтөлбөр</option>
-            <option value="IGCSE">Cambridge IGCSE</option>
-            <option value="AS">Cambridge AS Level</option>
-            <option value="A Level">Cambridge A Level</option>
+            <option>Cambridge AS & A Level Physics (9702)</option>
+            <option>Cambridge IGCSE Physics</option>
+            <option>Үндэсний хөтөлбөр</option>
           </select>
         </div>
-
         <div>
-          <label className="block text-sm font-medium text-slate-700 mb-1">Анги / Түвшин</label>
+          <label className="block text-xs font-bold text-slate-600 mb-1">Анги / Түвшин</label>
           <input
-            type="text"
-            value={gradeOrLevel}
-            onChange={(e) => setGradeOrLevel(e.target.value)}
-            placeholder="жнь: 10-р анги эсвэл 9702 Paper 1"
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+            value={level}
+            onChange={(e) => setLevel(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
           />
         </div>
       </div>
 
-      {/* Файл сонгох хэсэг */}
-      <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 hover:border-indigo-400 rounded-2xl p-6 cursor-pointer transition bg-slate-50/50">
-        <Upload className="w-8 h-8 text-indigo-500 mb-2" />
-        <span className="text-sm font-medium text-slate-700">
-          {file ? file.name : 'PDF файл сонгох (энд дарна уу)'}
+      <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-200 rounded-2xl p-6 cursor-pointer hover:bg-slate-50 transition">
+        <Upload className="w-6 h-6 text-indigo-500 mb-2" />
+        <span className="text-sm font-bold text-slate-700">
+          {file ? file.name : 'PDF файлаа энд дарж сонгоно уу'}
         </span>
-        <span className="text-xs text-slate-400 mt-1">Зөвлөмж: 10–20 хуудсаар хувааж оруулбал хурдан</span>
-        <input
-          type="file"
-          accept="application/pdf"
-          className="hidden"
-          onChange={(e) => setFile(e.target.files?.[0] || null)}
-        />
+        <span className="text-xs text-slate-400 mt-1">
+          Хуудас бүр дээрх зураг, графикийг автоматаар тайрч асуултанд хавсаргана
+        </span>
+        <input type="file" accept=".pdf" onChange={handleFileChange} className="hidden" />
       </label>
 
-      {/* Алдаа */}
       {error && (
-        <div className="flex items-start gap-2 rounded-xl bg-red-50 border border-red-100 p-3 text-sm text-red-700">
-          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
       )}
 
-      {/* Товч */}
+      {progress && (
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold">
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+          <span>{progress}</span>
+        </div>
+      )}
+
       <button
-        onClick={handleAnalyzePdf}
+        type="button"
         disabled={loading || !file}
-        className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold py-3 transition"
+        onClick={processPdfWithVision}
+        className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-bold text-sm flex items-center justify-center gap-2 transition"
       >
-        {loading ? (
-          <>
-            <Loader2 className="w-5 h-5 animate-spin" />
-            AI PDF-ийг уншиж, ангилж байна...
-          </>
-        ) : (
-          <>
-            <Sparkles className="w-5 h-5" />
-            AI-аар уншиж ангилах
-          </>
-        )}
+        {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+        {loading ? 'Уншиж, зураг тайрч байна...' : 'AI-аар зураг, графиктай бүрэн уншиж ангилах'}
       </button>
 
-      {/* Үр дүн */}
+      {/* Урьдчилж харах хэсэг */}
       {results.length > 0 && (
-        <div className="space-y-3 pt-4 border-t border-slate-100">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-emerald-700 font-semibold text-sm">
-              <CheckCircle2 className="w-5 h-5" />
-              Нийт {results.length} асуулт амжилттай ангилагдлаа!
-            </div>
-            <button
-              onClick={handleDownloadCsv}
-              className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
-            >
-              <Download className="w-4 h-4" />
-              CSV татах
-            </button>
-          </div>
-
-          <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
-            {results.map((q, idx) => (
-              <div key={idx} className="p-3 rounded-xl border border-slate-100 bg-slate-50 text-sm">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-indigo-100 text-indigo-700">
-                    {q.question_type === 'mcq' ? 'Тест' : 'Бодлого'}
-                  </span>
-                  <span className="text-xs text-slate-500 font-medium">{q.topic}</span>
-                </div>
-                <p className="text-slate-800 font-medium">{q.question_text}</p>
-                <p className="text-xs text-emerald-700 mt-1">
-                  Хариу: <b>{q.correct_answer}</b> {q.explanation ? `— ${q.explanation}` : ''}
-                </p>
+        <div className="space-y-3 pt-2 max-h-96 overflow-y-auto">
+          <h4 className="text-xs font-extrabold text-slate-500 uppercase tracking-wider">
+            Ялгагдсан асуултууд ({results.length})
+          </h4>
+          {results.map((q, idx) => (
+            <div key={idx} className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-700 text-[11px] font-bold">
+                  {q.topic}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Хуудас {q.page} • #{q.number}
+                </span>
               </div>
-            ))}
-          </div>
+              <p className="text-xs font-semibold text-slate-800">{q.question}</p>
+              {q.image_url && (
+                <div className="bg-white p-2 rounded-lg border border-slate-200 inline-block">
+                  <div className="flex items-center gap-1 text-[10px] text-emerald-600 font-bold mb-1">
+                    <ImageIcon className="w-3 h-3" /> Тайрч авсан зураг / график
+                  </div>
+                  <img src={q.image_url} alt={`Q${q.number}`} className="max-h-40 rounded object-contain" />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-600">
+                {q.options?.map((opt, i) => (
+                  <div key={i} className="bg-white px-2 py-1 rounded border border-slate-100">
+                    <span className="font-bold">{String.fromCharCode(65 + i)}.</span> {opt}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
