@@ -4963,7 +4963,9 @@ function AdminQuestionsTab({
           />
         </label>
       </div>
-
+ <div className="mb-6">
+  <AdminAiImporter />
+</div>
       {/* Create New Question Form */}
       <form
         onSubmit={handleAddQuestion}
@@ -4971,10 +4973,7 @@ function AdminQuestionsTab({
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-extrabold text-[#0F294A]">
-            <div className="mb-6">
-  <AdminAiImporter />
-</div>
-            Шинэ тест / бодлого нэмэх
+           Шинэ тест / бодлого нэмэх
           </h3>
           <div className="flex bg-white p-1 rounded-xl border border-slate-200 text-xs font-bold">
             <button
